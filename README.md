@@ -52,9 +52,32 @@ export AWS_REGION=us-east-1   # or eu-west-1, ap-southeast-2, etc.
 # First time in this account+region only:
 npx cdk bootstrap
 
-# Deploy (no API keys required at deployment - they're passed at runtime)
+# Deploy (no API keys required at deployment - set them in Secrets Manager after)
 npx cdk deploy
 ```
+
+### Set your API keys (once per region)
+
+The deploy creates one Secrets Manager secret per API key, filled with a random
+placeholder. Put the real values in before your first run:
+
+```bash
+STACK="BenchmarkingStack-$AWS_REGION"
+
+# Anthropic benchmark
+aws secretsmanager put-secret-value --region "$AWS_REGION" \
+  --secret-id "$STACK/ANTHROPIC_API_KEY" --secret-string 'sk-ant-...'
+
+# OpenAI benchmark
+aws secretsmanager put-secret-value --region "$AWS_REGION" \
+  --secret-id "$STACK/OPENAI_API_KEY" --secret-string 'sk-proj-...'
+aws secretsmanager put-secret-value --region "$AWS_REGION" \
+  --secret-id "$STACK/BEDROCK_API_KEY" --secret-string 'bedrock-...'
+```
+
+The secret names are also in the stack's CloudFormation outputs. ECS reads
+the latest value each time a task starts, so you can rotate a key without
+redeploying.
 
 This single `cdk deploy` will:
 
@@ -81,7 +104,6 @@ aws stepfunctions start-execution \
   --input '{
     "benchmarkType": "anthropic_bedrock_vs_direct",
     "anthropicModelId": "claude-sonnet-4-6",
-    "anthropicApiKey": "sk-ant-...",
     "benchmarkRuns": "10"
   }'
 ```
@@ -94,14 +116,8 @@ aws stepfunctions start-execution \
 - `anthropicModelId` (optional, for Anthropic benchmark): Anthropic model ID (defaults to `claude-sonnet-4-6`)
   - Examples: `claude-sonnet-4-6`, `claude-opus-4-8`, `claude-haiku-4-5`
   - The model must be available in Bedrock as a cross-region inference profile in your region
-- `anthropicApiKey` (required for Anthropic benchmark): Anthropic API key
-  - Format: `sk-ant-...`
 - `openaiModelId` (optional, for OpenAI benchmark): OpenAI model ID (defaults to `gpt-5.4`)
   - Examples: `gpt-5.4`, `gpt-5.5`
-- `openaiApiKey` (required for OpenAI benchmark): OpenAI API key
-  - Format: `sk-proj-...`
-- `bedrockApiKey` (required for OpenAI benchmark): Bedrock API key for Mantle endpoint
-  - Obtain from AWS Bedrock console
 - `benchmarkRuns` (optional): Number of runs per combination (defaults to `10`)
   - Higher values give more statistically significant results but take longer
   - Each combination (route × max_tokens) is tested this many times
@@ -115,7 +131,6 @@ aws stepfunctions start-execution \
   --input '{
     "benchmarkType": "anthropic_bedrock_vs_direct",
     "anthropicModelId": "claude-sonnet-4-6",
-    "anthropicApiKey": "sk-ant-...",
     "benchmarkRuns": "10"
   }'
 ```
@@ -127,7 +142,6 @@ aws stepfunctions start-execution \
   --input '{
     "benchmarkType": "anthropic_bedrock_vs_direct",
     "anthropicModelId": "claude-opus-4-8",
-    "anthropicApiKey": "sk-ant-...",
     "benchmarkRuns": "10"
   }'
 ```
@@ -139,8 +153,6 @@ aws stepfunctions start-execution \
   --input '{
     "benchmarkType": "openai_bedrock_vs_direct",
     "openaiModelId": "gpt-5.4",
-    "openaiApiKey": "sk-proj-...",
-    "bedrockApiKey": "bedrock-...",
     "benchmarkRuns": "10"
   }'
 ```
@@ -152,8 +164,6 @@ aws stepfunctions start-execution \
   --input '{
     "benchmarkType": "openai_bedrock_vs_direct",
     "openaiModelId": "gpt-5.5",
-    "openaiApiKey": "sk-proj-...",
-    "bedrockApiKey": "bedrock-...",
     "benchmarkRuns": "10"
   }'
 ```
@@ -163,7 +173,12 @@ aws stepfunctions start-execution \
 - Mantle Streaming
 - OpenAI Direct API (streaming)
 
-**Security:** API keys are passed as Step Function input parameters and injected as environment variables at runtime. They are not stored in Secrets Manager or visible in CloudFormation.
+**Security:** API keys live only in Secrets Manager. ECS injects them into the
+benchmark container when the task starts, through the task execution role,
+which can read only that benchmark's secrets. Keys never appear in the
+CloudFormation template, the Step Functions execution input or history, or
+ECS task overrides. Do not put API keys in the execution input: the
+`NormalizeInput` step drops any key fields it receives.
 
 When the execution finishes, the output JSON contains:
 
@@ -187,11 +202,11 @@ The presigned URL is valid for 7 days (S3 SigV4 maximum). Raw `.md` and
    `BENCHMARK_OUTPUT_DIR`.
 2. Append a `BenchmarkSpec` entry to `cdk/stacks/benchmarks_registry.py`,
    listing any extra secret env keys the script needs.
-3. If the benchmark uses a new secret env key, supply its value via
-   `cdk deploy -c <env_key_lowercase>=<value>`.
-4. `cdk deploy` again. The image rebuilds, a new task definition is created,
+3. `cdk deploy` again. The image rebuilds, a new task definition is created,
    and the Step Function gains a new branch. The existing benchmark is
    unaffected.
+4. If the benchmark uses a new secret env key, set its value with
+   `aws secretsmanager put-secret-value --secret-id "BenchmarkingStack-<region>/<ENV_KEY>" --secret-string '<value>'`.
 
 ## Region → model mapping
 
@@ -205,4 +220,5 @@ prefix (`us-*`, `eu-*`, `ap-*`). Unsupported regions fail fast.
 npx cdk destroy
 ```
 
-Removes the stack including ECR images, S3 results, and the secret.
+Removes the stack including ECR images, S3 results, and the secrets.
+Secrets Manager keeps a deleted secret for 30 days before it is gone for good.
