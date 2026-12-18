@@ -16,10 +16,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from aws_cdk import (
+    CfnOutput,
     CustomResource,
     Duration,
     RemovalPolicy,
-    SecretValue,
     Stack,
 )
 from aws_cdk import aws_codebuild as codebuild
@@ -94,27 +94,35 @@ class BenchmarkingStack(Stack):
         )
 
         # ------------------------------------------------------------------
-        # Secrets per benchmark env key (populated from CDK context)
+        # Secrets per benchmark env key
+        #
+        # Each secret is created with a random placeholder value, so the real
+        # API key never appears in the CloudFormation template, CDK context,
+        # Step Functions execution history or ECS task overrides. Set the real
+        # value after deploy with `aws secretsmanager put-secret-value`.
+        # ECS injects it into the container at task start.
         # ------------------------------------------------------------------
         secrets_by_env_key: dict[str, secretsmanager.Secret] = {}
         for spec in BENCHMARKS:
             for env_key in spec.secret_env_keys:
                 if env_key in secrets_by_env_key:
                     continue
-                ctx_key = env_key.lower()
-                ctx_value = self.node.try_get_context(ctx_key)
-                if not ctx_value:
-                    raise RuntimeError(
-                        f"Missing required CDK context value '{ctx_key}'. "
-                        f"Pass it with `cdk deploy -c {ctx_key}=<value>`."
-                    )
                 secret = secretsmanager.Secret(
                     self, f"Secret-{env_key}",
-                    secret_string_value=SecretValue.unsafe_plain_text(ctx_value),
-                    description=f"Secret for env var {env_key}",
+                    secret_name=f"{self.stack_name}/{env_key}",
+                    description=(
+                        f"API key injected as env var {env_key} into benchmark "
+                        "tasks. Set the real value with "
+                        "`aws secretsmanager put-secret-value`."
+                    ),
                     removal_policy=RemovalPolicy.DESTROY,
                 )
                 secrets_by_env_key[env_key] = secret
+                CfnOutput(
+                    self, f"SecretName{env_key.replace('_', '')}",
+                    value=secret.secret_name,
+                    description=f"Secrets Manager secret for {env_key}",
+                )
 
         # ------------------------------------------------------------------
         # Source asset for CodeBuild — zip of container/ directory
@@ -343,18 +351,6 @@ class BenchmarkingStack(Stack):
                             sfn_tasks.TaskEnvironmentVariable(
                                 name="OPENAI_MODEL_ID",
                                 value=sfn.JsonPath.string_at("$.openaiModelId"),
-                            ),
-                            sfn_tasks.TaskEnvironmentVariable(
-                                name="ANTHROPIC_API_KEY",
-                                value=sfn.JsonPath.string_at("$.anthropicApiKey"),
-                            ),
-                            sfn_tasks.TaskEnvironmentVariable(
-                                name="OPENAI_API_KEY",
-                                value=sfn.JsonPath.string_at("$.openaiApiKey"),
-                            ),
-                            sfn_tasks.TaskEnvironmentVariable(
-                                name="BEDROCK_API_KEY",
-                                value=sfn.JsonPath.string_at("$.bedrockApiKey"),
                             ),
                             sfn_tasks.TaskEnvironmentVariable(
                                 name="BENCHMARK_RUNS",

@@ -22,11 +22,11 @@ BENCHMARKS: tuple[BenchmarkSpec, ...] = (
     BenchmarkSpec(
         name="anthropic_bedrock_vs_direct",
         description="Claude models — Bedrock (LiteLLM + boto3) vs Anthropic Direct API.",
-        secret_env_keys=(),  # API keys now passed as Step Function input
+        secret_env_keys=("ANTHROPIC_API_KEY",),
     ),
     BenchmarkSpec(
         name="openai_bedrock_vs_direct",
         description="OpenAI models — Bedrock Mantle (Responses API) vs OpenAI Direct API.",
-        secret_env_keys=(),  # API keys now passed as Step Function input
+        secret_env_keys=("OPENAI_API_KEY", "BEDROCK_API_KEY"),
     ),
 )
